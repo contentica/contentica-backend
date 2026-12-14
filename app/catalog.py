@@ -1,18 +1,17 @@
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, Query, Response
-from pydantic import Field
-from sqlalchemy import delete, func, or_, select
-from sqlalchemy.dialects.postgresql import insert
+from pydantic import BaseModel, Field, PositiveInt
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql import Select
 
-from .auth import CurrentUser
 from .db import Db
-from .models import Direction, Favorite, Material, MaterialFormat, MaterialLevel, Program
+from .models import Direction, Material, MaterialFormat, MaterialLevel, Program
 from .schemas import TEXT_PATTERN, DirectionOut, Id, MaterialOut, Page, Pagination, ProgramDetail, ProgramOut
 
 router = APIRouter()
+internal_router = APIRouter(include_in_schema=False)
 
 
 class MaterialQuery(Pagination):
@@ -21,6 +20,10 @@ class MaterialQuery(Pagination):
     level: MaterialLevel | None = None
     format: MaterialFormat | None = None
     tag: str | None = Field(default=None, max_length=60, pattern=TEXT_PATTERN)
+
+
+class MaterialLookup(BaseModel):
+    ids: list[PositiveInt] = Field(max_length=500)
 
 
 def material_page(db: Db, statement: Select, pagination: Pagination) -> Page[MaterialOut]:
@@ -97,28 +100,6 @@ def program_details(program_id: Id, db: Db):
     return program
 
 
-@router.get("/favorites", tags=["favorites"], response_model=Page[MaterialOut])
-def favorites(db: Db, user: CurrentUser, pagination: Annotated[Pagination, Query()]):
-    statement = (
-        select(Material)
-        .join(Favorite, Favorite.material_id == Material.id)
-        .where(Favorite.user_id == user.id)
-        .order_by(Favorite.created_at.desc(), Material.id)
-    )
-    return material_page(db, statement, pagination)
-
-
-@router.put("/favorites/{material_id}", tags=["favorites"], status_code=204)
-def add_favorite(material_id: Id, db: Db, user: CurrentUser) -> Response:
-    find_material(db, material_id)
-    statement = insert(Favorite).values(user_id=user.id, material_id=material_id)
-    db.execute(statement.on_conflict_do_nothing())
-    db.commit()
-    return Response(status_code=204)
-
-
-@router.delete("/favorites/{material_id}", tags=["favorites"], status_code=204)
-def remove_favorite(material_id: Id, db: Db, user: CurrentUser) -> Response:
-    db.execute(delete(Favorite).where(Favorite.user_id == user.id, Favorite.material_id == material_id))
-    db.commit()
-    return Response(status_code=204)
+@internal_router.post("/internal/materials", response_model=list[MaterialOut])
+def lookup_materials(data: MaterialLookup, db: Db):
+    return db.scalars(select(Material).where(Material.id.in_(data.ids))).all()

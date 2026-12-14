@@ -29,11 +29,19 @@ class MaterialLevel(StrEnum):
     ADVANCED = "advanced"
 
 
-class Base(DeclarativeBase):
+class IdentityBase(DeclarativeBase):
     pass
 
 
-class User(Base):
+class CatalogBase(DeclarativeBase):
+    pass
+
+
+class LearningBase(DeclarativeBase):
+    pass
+
+
+class User(IdentityBase):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -42,7 +50,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
 
 
-class Direction(Base):
+class Direction(CatalogBase):
     __tablename__ = "directions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -51,7 +59,7 @@ class Direction(Base):
     description: Mapped[str] = mapped_column(Text)
 
 
-class Material(Base):
+class Material(CatalogBase):
     __tablename__ = "materials"
     __table_args__ = (
         CheckConstraint(
@@ -75,15 +83,15 @@ class Material(Base):
     direction: Mapped[Direction] = relationship(lazy="joined")
 
 
-class Favorite(Base):
+class Favorite(LearningBase):
     __tablename__ = "favorites"
 
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    material_id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class Program(Base):
+class Program(CatalogBase):
     __tablename__ = "programs"
     __table_args__ = (Index("ix_programs_direction_id", "direction_id"),)
 
@@ -98,7 +106,7 @@ class Program(Base):
     )
 
 
-class ProgramItem(Base):
+class ProgramItem(CatalogBase):
     __tablename__ = "program_items"
     __table_args__ = (
         UniqueConstraint("program_id", "position", name="uq_program_item_position"),
@@ -111,12 +119,12 @@ class ProgramItem(Base):
     material: Mapped[Material] = relationship(lazy="joined")
 
 
-class Trajectory(Base):
+class Trajectory(LearningBase):
     __tablename__ = "trajectories"
     __table_args__ = (Index("ix_trajectories_user_id", "user_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[int]
     title: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -125,7 +133,7 @@ class Trajectory(Base):
     )
 
 
-class TrajectoryItem(Base):
+class TrajectoryItem(LearningBase):
     __tablename__ = "trajectory_items"
     __table_args__ = (
         UniqueConstraint(
@@ -138,7 +146,6 @@ class TrajectoryItem(Base):
     trajectory_id: Mapped[int] = mapped_column(
         ForeignKey("trajectories.id", ondelete="CASCADE"), primary_key=True
     )
-    material_id: Mapped[int] = mapped_column(ForeignKey("materials.id"), primary_key=True)
+    material_id: Mapped[int] = mapped_column(primary_key=True)
     position: Mapped[int] = mapped_column(Integer)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    material: Mapped[Material] = relationship(lazy="joined")

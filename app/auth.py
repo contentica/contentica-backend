@@ -10,7 +10,7 @@ from pwdlib import PasswordHash
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from .config import Settings
+from .config import IdentitySettings
 from .db import Db
 from .models import User
 from .schemas import RegisterRequest, TokenOut, UserOut
@@ -26,7 +26,7 @@ def dummy_hash() -> str:
     return password_hash.hash(token_urlsafe())
 
 
-def issue_token(user_id: int, settings: Settings) -> str:
+def issue_token(user_id: int, settings: IdentitySettings) -> str:
     now = datetime.now(timezone.utc)
     claims = {
         "sub": str(user_id),
@@ -42,7 +42,7 @@ def current_user(
     db: Db,
 ) -> User:
     unauthorized = HTTPException(401, "Неверный или просроченный токен", {"WWW-Authenticate": "Bearer"})
-    settings: Settings = request.app.state.settings
+    settings: IdentitySettings = request.app.state.settings
     try:
         payload = jwt.decode(
             token,

@@ -2,7 +2,7 @@ from sqlalchemy import create_engine, delete
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from .config import get_settings
+from .config import DatabaseSettings
 from .models import Direction, Material, Program, ProgramItem
 
 DIRECTIONS = [
@@ -123,7 +123,7 @@ def upsert_catalog_entry(session: Session, model, **values) -> int:
 
 
 def seed() -> None:
-    engine = create_engine(get_settings().database_url.get_secret_value())
+    engine = create_engine(DatabaseSettings().database_url.get_secret_value())
     try:
         with Session(engine) as session, session.begin():
             directions = {

@@ -1,20 +1,17 @@
-from functools import lru_cache
-
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 
-class Settings(BaseSettings):
+class Environment(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
     )
 
+
+class DatabaseSettings(Environment):
     database_url: SecretStr
-    jwt_secret: SecretStr
-    token_ttl_minutes: int = Field(default=1440, ge=1, le=1440)
-    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     @field_validator("database_url")
     @classmethod
@@ -27,6 +24,11 @@ class Settings(BaseSettings):
             raise ValueError("use a postgresql+psycopg database URL")
         return value
 
+
+class IdentitySettings(DatabaseSettings):
+    jwt_secret: SecretStr
+    token_ttl_minutes: int = Field(default=1440, ge=1, le=1440)
+
     @field_validator("jwt_secret")
     @classmethod
     def require_secret_length(cls, value: SecretStr) -> SecretStr:
@@ -35,6 +37,15 @@ class Settings(BaseSettings):
         return value
 
 
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()
+class ServiceURLs(Environment):
+    identity_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8001")
+    catalog_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8002")
+
+
+class LearningSettings(DatabaseSettings, ServiceURLs):
+    pass
+
+
+class GatewaySettings(ServiceURLs):
+    learning_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8003")
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]

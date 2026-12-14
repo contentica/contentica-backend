@@ -1,32 +1,49 @@
 # Контентика API
 
-Сервер базы учебных материалов и персональных траекторий. API работает на FastAPI, данные хранятся в PostgreSQL 17+. Схема версионируется миграциями Alembic.
+Backend базы учебных материалов и персональных траекторий состоит из трёх HTTP-микросервисов на FastAPI. API-шлюз сохраняет единый адрес и контракт фронтенда.
+
+| Процесс | Зона ответственности | Хранилище |
+|---|---|---|
+| `identity` | Регистрация, вход, профиль и проверка JWT | `contentica_identity` |
+| `catalog` | Направления, материалы, поиск и программы | `contentica_catalog` |
+| `learning` | Избранное, личные траектории и прогресс | `contentica_learning` |
+| `gateway` | Маршрутизация, CORS, Swagger и общая проверка состояния | — |
+
+Три базы работают на одном экземпляре PostgreSQL 17+. У каждого сервиса свой пользователь БД и своя история миграций Alembic. `learning` проверяет токен в `identity` по HTTP и получает карточки из `catalog` одним запросом на список. Внутренние сервисы доступны по сети Compose. На хост опубликован только порт шлюза.
 
 ## Запуск через Docker Compose
 
 1. Скопируйте `.env.example` в `.env`.
-2. Заполните `POSTGRES_PASSWORD` и `JWT_SECRET` двумя разными случайными значениями. Для каждого значения можно выполнить `python -c "import secrets; print(secrets.token_hex(32))"`.
+2. Заполните пять секретов в `.env`. Для `POSTGRES_PASSWORD`, `IDENTITY_DB_PASSWORD`, `CATALOG_DB_PASSWORD`, `LEARNING_DB_PASSWORD` и `JWT_SECRET` отдельно выполните `python -c "import secrets; print(secrets.token_hex(32))"`.
 3. Выполните команды из корня проекта.
 
 ```bash
 docker compose up --build -d --wait
-docker compose exec api python -m app.seed
+docker compose exec catalog python -m app.seed
 ```
 
-API доступен на `http://localhost:8000`. Swagger UI находится по адресу `http://localhost:8000/docs`, схема OpenAPI — по адресу `http://localhost:8000/openapi.json`. Compose применяет миграции перед запуском. Данные сохраняются в томе PostgreSQL. Скрипт демоданных добавляет восемь материалов и три готовые программы по трём направлениям. Повторный запуск обновляет эти записи и сохраняет их идентификаторы.
+Шлюз доступен на `http://localhost:8000`, Swagger UI на `http://localhost:8000/docs`, схема OpenAPI на `http://localhost:8000/openapi.json`. `GET /health` показывает состояние трёх сервисов и возвращает 503, если один из них недоступен. При старте каждый сервис применяет миграции своей БД. Скрипт демоданных добавляет восемь материалов и три программы по трём направлениям. Повторный запуск обновляет эти записи и сохраняет их идентификаторы.
+
+У этой схемы отдельный том `services_postgres_data`. Данные из ранее запущенного одночастного MVP потребуют переноса в базы соответствующих сервисов. При чистом запуске достаточно выполнить команды выше.
 
 ## Запуск с существующей PostgreSQL
 
-Подготовьте пустую БД PostgreSQL 17+ с кодировкой UTF-8. Укажите в `.env` значения `JWT_SECRET` и `DATABASE_URL`, например `postgresql+psycopg://contentica:PASSWORD@127.0.0.1:5432/contentica`. Если пароль содержит спецсимволы URL, используйте процентное кодирование.
-
-Создайте и активируйте виртуальное окружение Python 3.11+ и выполните:
+Подготовьте три пустые базы PostgreSQL 17+ с кодировкой UTF-8 и отдельными ролями-владельцами. Виртуальному окружению Python 3.11+ нужны зависимости из `requirements.txt`.
 
 ```bash
 python -m pip install -r requirements.txt
-python -m alembic upgrade head
-python -m app.seed
-python -m uvicorn app.main:app --reload
 ```
+
+Запускайте процессы в отдельных терминалах из корня проекта. Для первых трёх задайте свой `DATABASE_URL` в формате `postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/DATABASE`. Перед стартом выполните команду миграции в том же терминале. Для `identity` задайте также `JWT_SECRET`.
+
+| Процесс | Миграция | Запуск |
+|---|---|---|
+| Identity | `python -m alembic -n identity upgrade head` | `python -m uvicorn app.identity_service:app --port 8001` |
+| Catalog | `python -m alembic -n catalog upgrade head` | `python -m uvicorn app.catalog_service:app --port 8002` |
+| Learning | `python -m alembic -n learning upgrade head` | `python -m uvicorn app.learning_service:app --port 8003` |
+| Gateway | — | `python -m uvicorn app.main:app --port 8000` |
+
+Запустите `python -m app.seed` с адресом БД каталога. При других портах задайте переменные `IDENTITY_URL`, `CATALOG_URL` и `LEARNING_URL` для процессов, которым нужны эти адреса.
 
 Фронтенд на стандартном порту Vite подключается к API с `http://localhost:5173` или `http://127.0.0.1:5173`. Для другого адреса настройте `CORS_ORIGINS` как JSON-массив адресов с протоколом и портом.
 
@@ -71,9 +88,7 @@ python -m uvicorn app.main:app --reload
 
 ## Устройство
 
-- `auth.py` — регистрация, токены и текущий пользователь.
-- `catalog.py` — направления, материалы, готовые программы и избранное.
-- `trajectories.py` — личные траектории, порядок материалов и прогресс.
-- `models.py` — модели SQLAlchemy. Отметка прохождения хранится у материала внутри конкретной траектории.
-- `schemas.py` — входные и выходные модели Pydantic.
-- `migrations/` и `app/seed.py` — схема PostgreSQL и демонстрационный каталог.
+- `app/main.py` — шлюз. Точки входа сервисов находятся в `app/*_service.py`.
+- `app/models.py` — модели SQLAlchemy, сгруппированные по метаданным трёх баз. Отметка прохождения хранится у материала внутри конкретной траектории.
+- `app/schemas.py` — входные и выходные модели Pydantic.
+- `migrations/` содержит схему каждого сервиса. `app/seed.py` заполняет базу каталога.

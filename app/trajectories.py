@@ -5,10 +5,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import selectinload
 
-from .auth import CurrentUser
-from .catalog import find_material
 from .db import Db
 from .models import Trajectory, TrajectoryItem
+from .peers import CurrentAccount, Peers, PeerServices
 from .schemas import (
     CompletionUpdate,
     Id,
@@ -59,18 +58,28 @@ def summary(trajectory: Trajectory, total: int, completed: int) -> TrajectoryOut
     )
 
 
-def detail(trajectory: Trajectory) -> TrajectoryDetail:
+def detail(trajectory: Trajectory, peers: Peers, *, new_material_id: int | None = None) -> TrajectoryDetail:
     items = sorted(trajectory.items, key=lambda item: item.position)
+    materials = peers.materials([item.material_id for item in items])
+    if new_material_id is not None and new_material_id not in materials:
+        raise HTTPException(404, "Материал не найден")
+    if any(item.material_id not in materials for item in items):
+        raise HTTPException(502, "Каталог не вернул сохранённый материал")
     completed = sum(item.completed_at is not None for item in items)
     return TrajectoryDetail(
         **summary(trajectory, len(items), completed).model_dump(),
-        items=[TrajectoryItemOut.model_validate(item) for item in items],
+        items=[
+            TrajectoryItemOut(
+                position=item.position, material=materials[item.material_id], completed_at=item.completed_at
+            )
+            for item in items
+        ],
     )
 
 
 @router.get("")
 def list_trajectories(
-    db: Db, user: CurrentUser, pagination: Annotated[Pagination, Query()],
+    db: Db, user: CurrentAccount, pagination: Annotated[Pagination, Query()],
 ) -> Page[TrajectoryOut]:
     statement = (
         select(Trajectory, func.count(TrajectoryItem.material_id), func.count(TrajectoryItem.completed_at))
@@ -92,34 +101,34 @@ def list_trajectories(
 
 
 @router.post("", status_code=201)
-def create_trajectory(data: TrajectoryWrite, db: Db, user: CurrentUser) -> TrajectoryDetail:
+def create_trajectory(data: TrajectoryWrite, db: Db, user: CurrentAccount, peers: PeerServices) -> TrajectoryDetail:
     trajectory = Trajectory(user_id=user.id, title=data.title, description=data.description, items=[])
     db.add(trajectory)
     db.flush()
-    result = detail(trajectory)
+    result = detail(trajectory, peers)
     db.commit()
     return result
 
 
 @router.get("/{trajectory_id}")
-def trajectory_details(trajectory_id: Id, db: Db, user: CurrentUser) -> TrajectoryDetail:
-    return detail(owned_trajectory(db, user.id, trajectory_id))
+def trajectory_details(trajectory_id: Id, db: Db, user: CurrentAccount, peers: PeerServices) -> TrajectoryDetail:
+    return detail(owned_trajectory(db, user.id, trajectory_id), peers)
 
 
 @router.put("/{trajectory_id}")
 def edit_trajectory(
-    trajectory_id: Id, data: TrajectoryWrite, db: Db, user: CurrentUser,
+    trajectory_id: Id, data: TrajectoryWrite, db: Db, user: CurrentAccount, peers: PeerServices,
 ) -> TrajectoryDetail:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
     trajectory.title = data.title
     trajectory.description = data.description
-    result = detail(trajectory)
+    result = detail(trajectory, peers)
     db.commit()
     return result
 
 
 @router.delete("/{trajectory_id}", status_code=204)
-def delete_trajectory(trajectory_id: Id, db: Db, user: CurrentUser) -> Response:
+def delete_trajectory(trajectory_id: Id, db: Db, user: CurrentAccount) -> Response:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
     # Cascade membership deletion in PostgreSQL, including completed entries.
     db.execute(delete(Trajectory).where(Trajectory.id == trajectory.id))
@@ -129,7 +138,7 @@ def delete_trajectory(trajectory_id: Id, db: Db, user: CurrentUser) -> Response:
 
 @router.put("/{trajectory_id}/items/order")
 def reorder_items(
-    trajectory_id: Id, data: TrajectoryOrder, db: Db, user: CurrentUser,
+    trajectory_id: Id, data: TrajectoryOrder, db: Db, user: CurrentAccount, peers: PeerServices,
 ) -> TrajectoryDetail:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
     items_by_id = {item.material_id: item for item in trajectory.items}
@@ -137,28 +146,30 @@ def reorder_items(
         raise HTTPException(409, "Передайте все текущие материалы траектории без повторов")
     for position, material_id in enumerate(data.material_ids, start=1):
         items_by_id[material_id].position = position
-    result = detail(trajectory)
+    result = detail(trajectory, peers)
     db.commit()
     return result
 
 
 @router.put("/{trajectory_id}/items/{material_id}")
-def add_item(trajectory_id: Id, material_id: Id, db: Db, user: CurrentUser) -> TrajectoryDetail:
+def add_item(
+    trajectory_id: Id, material_id: Id, db: Db, user: CurrentAccount, peers: PeerServices,
+) -> TrajectoryDetail:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
-    if all(item.material_id != material_id for item in trajectory.items):
+    new_material = all(item.material_id != material_id for item in trajectory.items)
+    if new_material:
         if len(trajectory.items) >= MAX_ITEMS:
             raise HTTPException(409, "Достигнут лимит материалов в траектории")
-        material = find_material(db, material_id)
-        trajectory.items.append(
-            TrajectoryItem(material_id=material_id, material=material, position=len(trajectory.items) + 1)
-        )
-    result = detail(trajectory)
+        trajectory.items.append(TrajectoryItem(material_id=material_id, position=len(trajectory.items) + 1))
+    result = detail(trajectory, peers, new_material_id=material_id if new_material else None)
     db.commit()
     return result
 
 
 @router.delete("/{trajectory_id}/items/{material_id}")
-def remove_item(trajectory_id: Id, material_id: Id, db: Db, user: CurrentUser) -> TrajectoryDetail:
+def remove_item(
+    trajectory_id: Id, material_id: Id, db: Db, user: CurrentAccount, peers: PeerServices,
+) -> TrajectoryDetail:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
     for item in trajectory.items:
         if item.material_id == material_id:
@@ -167,14 +178,14 @@ def remove_item(trajectory_id: Id, material_id: Id, db: Db, user: CurrentUser) -
             break
     for position, item in enumerate(trajectory.items, start=1):
         item.position = position
-    result = detail(trajectory)
+    result = detail(trajectory, peers)
     db.commit()
     return result
 
 
 @router.put("/{trajectory_id}/items/{material_id}/completion")
 def update_completion(
-    trajectory_id: Id, material_id: Id, data: CompletionUpdate, db: Db, user: CurrentUser,
+    trajectory_id: Id, material_id: Id, data: CompletionUpdate, db: Db, user: CurrentAccount, peers: PeerServices,
 ) -> TrajectoryDetail:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
     item = get_item(trajectory, material_id)
@@ -183,6 +194,6 @@ def update_completion(
             item.completed_at = datetime.now(timezone.utc)
     else:
         item.completed_at = None
-    result = detail(trajectory)
+    result = detail(trajectory, peers)
     db.commit()
     return result

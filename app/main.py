@@ -1,64 +1,64 @@
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr
-from passlib.context import CryptContext
-from jose import jwt, JWTError
-from datetime import datetime, timedelta
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-app = FastAPI()
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
 
-SECRET_KEY = "dev-secret"
-ALGORITHM = "HS256"
+from . import auth, catalog, trajectories
+from .config import Settings, get_settings
+from .db import Db
 
-# временное хранилище
-users_db = {}
 
-class RegisterRequest(BaseModel):
-    email: EmailStr
-    username: str
-    password: str
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
 
-class UserOut(BaseModel):
-    id: int
-    email: str
-    username: str
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = create_engine(
+            settings.database_url.get_secret_value(),
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": 5},
+        )
+        app.state.session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+        try:
+            yield
+        finally:
+            engine.dispose()
 
-def create_token(user_id: int) -> str:
-    payload = {"sub": str(user_id), "exp": datetime.utcnow() + timedelta(hours=24)}
-    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+    app = FastAPI(title="Контентика API", version="1.0.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+    app.include_router(auth.router)
+    app.include_router(catalog.router)
+    app.include_router(trajectories.router)
 
-@app.post("/auth/register", response_model=UserOut, status_code=201)
-def register(data: RegisterRequest):
-    if data.email in users_db:
-        raise HTTPException(400, "Email уже занят")
-    if len(data.password) < 6:
-        raise HTTPException(400, "Пароль слишком короткий")
-    user_id = len(users_db) + 1
-    users_db[data.email] = {
-        "id": user_id,
-        "email": data.email,
-        "username": data.username,
-        "password_hash": pwd_context.hash(data.password),
-    }
-    return {"id": user_id, "email": data.email, "username": data.username}
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:
+        details = [
+            {"loc": issue["loc"], "msg": issue["msg"], "type": issue["type"]}
+            for issue in error.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": details})
 
-@app.post("/auth/login")
-def login(form: OAuth2PasswordRequestForm = Depends()):
-    user = users_db.get(form.username)
-    if not user or not pwd_context.verify(form.password, user["password_hash"]):
-        raise HTTPException(401, "Неверный email или пароль")
-    return {"access_token": create_token(user["id"]), "token_type": "bearer"}
+    @app.get("/health", tags=["system"], responses={503: {"description": "PostgreSQL unavailable"}})
+    def health(db: Db):
+        try:
+            db.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return JSONResponse(status_code=503, content={"status": "unavailable"})
+        return {"status": "ok"}
 
-@app.get("/users/me", response_model=UserOut)
-def me(token: str = Depends(oauth2_scheme)):
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = int(payload["sub"])
-    except JWTError:
-        raise HTTPException(401, "Неверный токен")
-    for u in users_db.values():
-        if u["id"] == user_id:
-            return {"id": u["id"], "email": u["email"], "username": u["username"]}
-    raise HTTPException(404, "Пользователь не найден")
+    return app
+
+
+app = create_app()

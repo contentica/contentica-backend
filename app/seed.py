@@ -1,4 +1,6 @@
-from sqlalchemy import create_engine, delete
+from argparse import ArgumentParser
+
+from sqlalchemy import create_engine, delete, exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -122,10 +124,12 @@ def upsert_catalog_entry(session: Session, model, **values) -> int:
     return session.execute(statement).scalar_one()
 
 
-def seed() -> None:
-    engine = create_engine(DatabaseSettings().database_url.get_secret_value())
+def seed(*, if_empty: bool = False) -> None:
+    engine = create_engine(DatabaseSettings().sqlalchemy_url())
     try:
         with Session(engine) as session, session.begin():
+            if if_empty and session.scalar(select(exists().where(Material.id.is_not(None)))):
+                return
             directions = {
                 slug: upsert_catalog_entry(session, Direction, slug=slug, name=name, description=description)
                 for slug, name, description in DIRECTIONS
@@ -156,4 +160,6 @@ def seed() -> None:
 
 
 if __name__ == "__main__":
-    seed()
+    parser = ArgumentParser(description="Load the demonstration catalog")
+    parser.add_argument("--if-empty", action="store_true", help="skip if the catalog already has materials")
+    seed(if_empty=parser.parse_args().if_empty)

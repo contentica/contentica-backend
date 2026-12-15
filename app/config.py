@@ -1,6 +1,6 @@
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
 
@@ -11,18 +11,37 @@ class Environment(BaseSettings):
 
 
 class DatabaseSettings(Environment):
-    database_url: SecretStr
+    database_url: SecretStr | None = None
+    database_host: str = "127.0.0.1"
+    database_port: int = Field(default=5432, ge=1, le=65535)
+    database_name: str | None = None
+    database_user: str | None = None
+    database_password: SecretStr | None = None
 
-    @field_validator("database_url")
-    @classmethod
-    def require_postgres(cls, value: SecretStr) -> SecretStr:
-        try:
-            drivername = make_url(value.get_secret_value()).drivername
-        except ArgumentError:
-            raise ValueError("use a valid postgresql+psycopg database URL") from None
-        if drivername != "postgresql+psycopg":
-            raise ValueError("use a postgresql+psycopg database URL")
-        return value
+    def sqlalchemy_url(self) -> URL:
+        if self.database_url is not None:
+            try:
+                url = make_url(self.database_url.get_secret_value())
+            except (ArgumentError, ValueError):
+                raise ValueError("use a valid postgresql+psycopg database URL") from None
+            if url.drivername != "postgresql+psycopg":
+                raise ValueError("use a postgresql+psycopg database URL")
+            return url
+        if not (self.database_name and self.database_user and self.database_password):
+            raise ValueError("set DATABASE_URL or provide database name, user and password")
+        return URL.create(
+            "postgresql+psycopg",
+            username=self.database_user,
+            password=self.database_password.get_secret_value(),
+            host=self.database_host,
+            port=self.database_port,
+            database=self.database_name,
+        )
+
+    @model_validator(mode="after")
+    def validate_database(self):
+        self.sqlalchemy_url()
+        return self
 
 
 class IdentitySettings(DatabaseSettings):

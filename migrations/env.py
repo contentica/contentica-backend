@@ -6,7 +6,7 @@ from app.models import CatalogBase, IdentityBase, LearningBase
 
 bases = {"identity": IdentityBase, "catalog": CatalogBase, "learning": LearningBase}
 metadata = bases[context.config.config_ini_section].metadata
-database_url = DatabaseSettings().database_url.get_secret_value()
+database_url = DatabaseSettings().sqlalchemy_url()
 
 if context.is_offline_mode():
     context.configure(

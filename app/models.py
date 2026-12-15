@@ -29,6 +29,15 @@ class MaterialLevel(StrEnum):
     ADVANCED = "advanced"
 
 
+class ActivityKind(StrEnum):
+    FAVORITE_ADDED = "favorite_added"
+    COLLECTION_CREATED = "collection_created"
+    COLLECTION_MATERIAL_ADDED = "collection_material_added"
+    TRAJECTORY_CREATED = "trajectory_created"
+    MATERIAL_COMPLETED = "material_completed"
+    COMPLETION_CLEARED = "completion_cleared"
+
+
 class IdentityBase(DeclarativeBase):
     pass
 
@@ -149,3 +158,37 @@ class TrajectoryItem(LearningBase):
     material_id: Mapped[int] = mapped_column(primary_key=True)
     position: Mapped[int] = mapped_column(Integer)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Collection(LearningBase):
+    __tablename__ = "collections"
+    __table_args__ = (Index("ix_collections_user_id_id", "user_id", "id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int]
+    title: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CollectionItem(LearningBase):
+    __tablename__ = "collection_items"
+
+    collection_id: Mapped[int] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    material_id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ActivityEvent(LearningBase):
+    __tablename__ = "activity_events"
+    __table_args__ = (Index("ix_activity_events_user_id_id", "user_id", "id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    material_id: Mapped[int | None]
+    collection_id: Mapped[int | None]
+    trajectory_id: Mapped[int | None]

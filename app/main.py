@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
-from . import auth, catalog, favorites, trajectories
+from . import activity, auth, catalog, collections, favorites, trajectories
 from .config import GatewaySettings
 
 PATH_PATTERN = re.compile(r"/[A-Za-z0-9._/-]+")
@@ -33,6 +33,8 @@ def create_gateway(settings: GatewaySettings | None = None) -> FastAPI:
         "programs": "catalog",
         "favorites": "learning",
         "trajectories": "learning",
+        "collections": "learning",
+        "activity": "learning",
     }
 
     @asynccontextmanager
@@ -89,7 +91,7 @@ def create_gateway(settings: GatewaySettings | None = None) -> FastAPI:
 
     def public_openapi() -> dict:
         if app.openapi_schema is None:
-            routers = [auth.router, catalog.router, favorites.router, trajectories.router]
+            routers = [auth.router, catalog.router, favorites.router, trajectories.router, collections.router, activity.router]
             routes = [*app.routes, *(route for router in routers for route in router.routes)]
             app.openapi_schema = get_openapi(title=app.title, version=app.version, routes=routes)
         return app.openapi_schema

@@ -49,6 +49,12 @@ class Peers:
         except ValidationError:
             raise HTTPException(502, "Некорректный ответ сервиса каталога") from None
 
+    def ordered_materials(self, ids: list[int]) -> list[MaterialOut]:
+        materials = self.materials(ids)
+        if any(material_id not in materials for material_id in ids):
+            raise HTTPException(502, "Каталог не вернул сохранённый материал")
+        return [materials[material_id] for material_id in ids]
+
 
 def get_peers(request: Request) -> Peers:
     return request.app.state.peers

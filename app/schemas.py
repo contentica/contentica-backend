@@ -5,12 +5,12 @@ from typing import Annotated, Generic, TypeVar
 from fastapi import Path
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, PositiveInt, StringConstraints
 
-from .models import MaterialFormat, MaterialLevel
+from .models import ActivityKind, MaterialFormat, MaterialLevel
 
 T = TypeVar("T")
 TEXT_PATTERN = r"^[^\x00]*$"
 Id = Annotated[int, Path(ge=1, le=2_147_483_647)]
-TrajectoryTitle = Annotated[
+Title = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120, pattern=TEXT_PATTERN)
 ]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000, pattern=TEXT_PATTERN)]
@@ -88,7 +88,7 @@ class ProgramDetail(ProgramOut):
 
 
 class TrajectoryWrite(BaseModel):
-    title: TrajectoryTitle
+    title: Title
     description: Description = ""
 
 
@@ -118,3 +118,24 @@ class TrajectoryOut(Output):
 
 class TrajectoryDetail(TrajectoryOut):
     items: list[TrajectoryItemOut]
+
+
+class CollectionWrite(BaseModel):
+    title: Title
+    description: Description = ""
+
+
+class CollectionOut(Output):
+    id: int
+    title: str
+    description: str
+    created_at: datetime
+
+
+class ActivityOut(Output):
+    id: int
+    kind: ActivityKind
+    created_at: datetime
+    material_id: int | None
+    collection_id: int | None
+    trajectory_id: int | None

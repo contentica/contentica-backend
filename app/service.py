@@ -18,7 +18,7 @@ def create_service(title: str, settings: DatabaseSettings, *routers: APIRouter) 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine(
-            settings.database_url.get_secret_value(),
+            settings.sqlalchemy_url(),
             pool_pre_ping=True,
             connect_args={"connect_timeout": 5},
         )

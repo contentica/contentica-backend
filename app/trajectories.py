@@ -5,8 +5,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import selectinload
 
+from .activity import record_activity
 from .db import Db
-from .models import Trajectory, TrajectoryItem
+from .models import ActivityKind, Trajectory, TrajectoryItem
 from .peers import CurrentAccount, Peers, PeerServices
 from .schemas import (
     CompletionUpdate,
@@ -105,6 +106,7 @@ def create_trajectory(data: TrajectoryWrite, db: Db, user: CurrentAccount, peers
     trajectory = Trajectory(user_id=user.id, title=data.title, description=data.description, items=[])
     db.add(trajectory)
     db.flush()
+    record_activity(db, user.id, ActivityKind.TRAJECTORY_CREATED, trajectory_id=trajectory.id)
     result = detail(trajectory, peers)
     db.commit()
     return result
@@ -189,11 +191,10 @@ def update_completion(
 ) -> TrajectoryDetail:
     trajectory = owned_trajectory(db, user.id, trajectory_id, for_update=True)
     item = get_item(trajectory, material_id)
-    if data.completed:
-        if item.completed_at is None:
-            item.completed_at = datetime.now(timezone.utc)
-    else:
-        item.completed_at = None
+    if data.completed != (item.completed_at is not None):
+        item.completed_at = datetime.now(timezone.utc) if data.completed else None
+        kind = ActivityKind.MATERIAL_COMPLETED if data.completed else ActivityKind.COMPLETION_CLEARED
+        record_activity(db, user.id, kind, material_id=material_id, trajectory_id=trajectory.id)
     result = detail(trajectory, peers)
     db.commit()
     return result

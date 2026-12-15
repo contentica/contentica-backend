@@ -4,8 +4,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from .activity import record_activity
 from .db import Db
-from .models import Favorite
+from .models import ActivityKind, Favorite
 from .peers import CurrentAccount, PeerServices
 from .schemas import Id, MaterialOut, Page, Pagination
 
@@ -25,11 +26,8 @@ def favorites(
         .offset(pagination.offset)
     ))
     total = db.scalar(select(func.count()).select_from(Favorite).where(owner))
-    materials = peers.materials(ids)
-    if any(material_id not in materials for material_id in ids):
-        raise HTTPException(502, "Каталог не вернул сохранённый материал")
     return Page[MaterialOut](
-        items=[materials[material_id] for material_id in ids],
+        items=peers.ordered_materials(ids),
         total=total,
         limit=pagination.limit,
         offset=pagination.offset,
@@ -41,7 +39,9 @@ def add_favorite(material_id: Id, db: Db, user: CurrentAccount, peers: PeerServi
     if material_id not in peers.materials([material_id]):
         raise HTTPException(404, "Материал не найден")
     statement = insert(Favorite).values(user_id=user.id, material_id=material_id)
-    db.execute(statement.on_conflict_do_nothing())
+    added = db.scalar(statement.on_conflict_do_nothing().returning(Favorite.material_id))
+    if added is not None:
+        record_activity(db, user.id, ActivityKind.FAVORITE_ADDED, material_id=material_id)
     db.commit()
     return Response(status_code=204)
 

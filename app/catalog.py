@@ -66,6 +66,8 @@ def list_materials(db: Db, filters: Annotated[MaterialQuery, Query()]):
             or_(
                 Material.title.collate("pg_c_utf8").icontains(query, autoescape=True),
                 Material.description.collate("pg_c_utf8").icontains(query, autoescape=True),
+                Material.direction.has(Direction.name.collate("pg_c_utf8").icontains(query, autoescape=True)),
+                func.array_to_string(Material.tags, " ").collate("pg_c_utf8").icontains(query, autoescape=True),
             )
         )
     if filters.direction:
@@ -86,7 +88,7 @@ def material_details(material_id: Id, db: Db):
 
 @router.get("/programs", tags=["catalog"], response_model=list[ProgramOut])
 def programs(db: Db, direction: Annotated[str | None, Query(max_length=80, pattern=TEXT_PATTERN)] = None):
-    statement = select(Program).order_by(Program.id)
+    statement = select(Program).options(selectinload(Program.items)).order_by(Program.id)
     if direction:
         statement = statement.where(Program.direction.has(slug=direction))
     return db.scalars(statement).all()

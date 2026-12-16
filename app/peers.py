@@ -6,7 +6,7 @@ from fastapi.security import OAuth2PasswordBearer
 from pydantic import TypeAdapter, ValidationError
 
 from .config import LearningSettings
-from .schemas import MaterialOut, UserOut
+from .schemas import MaterialOut, ProgramDetail, UserOut
 
 material_list = TypeAdapter(list[MaterialOut])
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -34,6 +34,20 @@ class Peers:
             return UserOut.model_validate_json(response.content)
         except ValidationError:
             raise HTTPException(502, "Некорректный ответ сервиса авторизации") from None
+
+    def program(self, program_id: int) -> ProgramDetail:
+        try:
+            response = self.http.get(self.catalog.join(f"/programs/{program_id}"))
+        except httpx.RequestError:
+            raise HTTPException(503, "Сервис каталога недоступен") from None
+        if response.status_code == 404:
+            raise HTTPException(404, "Программа не найдена")
+        if response.status_code != 200:
+            raise HTTPException(503, "Сервис каталога недоступен")
+        try:
+            return ProgramDetail.model_validate_json(response.content)
+        except ValidationError:
+            raise HTTPException(502, "Некорректный ответ сервиса каталога") from None
 
     def materials(self, ids: list[int]) -> dict[int, MaterialOut]:
         if not ids:

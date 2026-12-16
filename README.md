@@ -28,7 +28,7 @@ docker compose build gateway
 docker compose up --wait --wait-timeout 180 --no-build
 ```
 
-Шлюз доступен на `http://localhost:8000`, Swagger UI на `http://localhost:8000/docs`, схема OpenAPI на `http://localhost:8000/openapi.json`. При занятом порте задайте `CONTENTICA_PORT` в `.env`. `GET /health` показывает состояние трёх сервисов и возвращает 503, если один из них недоступен. При старте каждый сервис применяет миграции своей БД. Пустой каталог автоматически заполняется восемью материалами и тремя программами. Для пустого каталога при первом запуске задайте `CONTENTICA_DEMO_DATA=false`. Для ручной загрузки или обновления демоданных выполните `docker compose exec catalog python -m app.seed`.
+Шлюз доступен на `http://localhost:8000`, Swagger UI на `http://localhost:8000/docs`, схема OpenAPI на `http://localhost:8000/openapi.json`. При занятом порте задайте `CONTENTICA_PORT` в `.env`. `GET /health` показывает состояние трёх сервисов и возвращает 503, если один из них недоступен. При старте каждый сервис применяет миграции своей БД. При старте каталог дополняется до 36 учебных материалов и 9 программ по трём направлениям. Загрузка через `python -m app.seed --missing-only` пропускает существующие записи по `slug` и сохраняет их идентификаторы. Чтобы отключить автозаполнение, задайте `CONTENTICA_DEMO_DATA=false`. Для ручной загрузки или обновления демоданных выполните `docker compose exec catalog python -m app.seed`.
 
 Для диагностики используйте `docker compose ps` и `docker compose logs --tail 100`. Команда `docker compose down` остановит контейнеры с сохранением баз в томе.
 
@@ -82,11 +82,11 @@ python -m pip install -r requirements.txt
 |---|---|---|
 | GET | `/directions`, `/directions/{slug}` | Список направлений или одно направление с `id`, `slug`, `name`, `description`. |
 | GET | `/materials`, `/materials/{material_id}` | Страница каталога или материал. Поля материала: `id`, `slug`, `title`, `description`, `url`, `format`, `level`, `tags`, `direction`. |
-| GET | `/programs`, `/programs/{program_id}` | Готовые программы. Список поддерживает `direction`. В деталях есть `items` с полями `position` и `material`. |
+| GET | `/programs`, `/programs/{program_id}` | Готовые программы. Список поддерживает `direction`. Каждая программа содержит число карточек `total_items`, список тегов `tags` и максимальную сложность шагов `level`. В деталях есть `items` с полями `position` и `material`. |
 | GET | `/favorites` | Страница материалов из избранного текущего пользователя. Требуется токен. |
 | PUT, DELETE | `/favorites/{material_id}` | Добавить или убрать материал. Требуется токен. Успешный ответ 204 без тела. Повторный запрос сохраняет тот же результат. |
 
-Постраничные ответы содержат `items`, `total`, `limit`, `offset`. По умолчанию `limit=30`, допустимый диапазон от 1 до 100. У каталога есть `q` для поиска по названию и описанию без учёта регистра, `direction` для slug направления, `tag` для точного тега, `level` и `format`. Допустимые значения уровня: `beginner`, `intermediate`, `advanced`. Форматы: `article`, `video`, `course`, `book`.
+Постраничные ответы содержат `items`, `total`, `limit`, `offset`. По умолчанию `limit=30`, допустимый диапазон от 1 до 100. У каталога есть `q` для поиска по названию, описанию, направлению и тегам без учёта регистра, `direction` для slug направления, `tag` для точного тега, `level` и `format`. Допустимые значения уровня: `beginner`, `intermediate`, `advanced`. Форматы: `article`, `video`, `course`, `book`.
 
 ### Персональные траектории и прогресс
 
@@ -95,6 +95,8 @@ python -m pip install -r requirements.txt
 | Метод | Путь | Вход и результат |
 |---|---|---|
 | GET | `/trajectories` | Страница личных траекторий с количеством материалов, числом пройденных и процентом. |
+| GET | `/trajectories/programs` | Соответствие ID программ и личных траекторий текущего пользователя. |
+| PUT | `/trajectories/programs/{program_id}` | Создаёт личную копию программы с упорядоченными карточками. Повторный запрос возвращает ту же траекторию со всеми правками и прогрессом. После удаления можно создать новую копию. |
 | POST | `/trajectories` | JSON `{"title":"Основы веба","description":"","material_ids":[3,1,2]}`. Ответ 201 с траекторией и карточками в заданном порядке. Без `material_ids` создаётся пустая траектория. |
 | GET, PUT, DELETE | `/trajectories/{trajectory_id}` | Просмотр, замена названия и описания тем же JSON или удаление. Удаление возвращает 204. |
 | PUT, DELETE | `/trajectories/{trajectory_id}/items/{material_id}` | Добавить материал в конец или удалить его. Ответ с обновлённой траекторией. |

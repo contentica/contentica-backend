@@ -114,6 +114,19 @@ class Program(CatalogBase):
         order_by="ProgramItem.position", passive_deletes=True, lazy="raise"
     )
 
+    @property
+    def total_items(self) -> int:
+        return len(self.items)
+
+    @property
+    def level(self) -> str:
+        levels = list(MaterialLevel)
+        return max((item.material.level for item in self.items), key=levels.index, default="beginner")
+
+    @property
+    def tags(self) -> list[str]:
+        return sorted({tag for item in self.items for tag in item.material.tags})
+
 
 class ProgramItem(CatalogBase):
     __tablename__ = "program_items"
@@ -130,10 +143,14 @@ class ProgramItem(CatalogBase):
 
 class Trajectory(LearningBase):
     __tablename__ = "trajectories"
-    __table_args__ = (Index("ix_trajectories_user_id", "user_id"),)
+    __table_args__ = (
+        Index("ix_trajectories_user_id", "user_id"),
+        UniqueConstraint("user_id", "source_program_id", name="uq_user_program"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int]
+    source_program_id: Mapped[int | None]
     title: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

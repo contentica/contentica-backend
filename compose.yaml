@@ -64,7 +64,7 @@ services:
       - |
         alembic -n catalog upgrade head
         if [ "$$CONTENTICA_DEMO_DATA" = "true" ]; then
-          python -m app.seed --if-empty
+          python -m app.seed --missing-only
         fi
         exec uvicorn app.catalog_service:app --host 0.0.0.0 --port 8000
 

@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 from uuid import uuid4
 
@@ -86,7 +87,33 @@ def check(base_url: str, recreate: bool) -> None:
         assert expect(client.get(f"{collection_path}/items", headers=owner), 200)["total"] == 1
         assert expect(client.get("/activity", headers=owner), 200)["total"] == 5
 
-    print("Smoke test passed (auth, catalog, favorites, collections, progress, activity).")
+        # A concurrent double click must create exactly one private copy.
+        enroll = f"/trajectories/programs/{program['id']}"
+        expect(client.put(enroll), 401)
+        expect(client.put("/trajectories/programs/2147483647", headers=owner), 404)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            copies = list(pool.map(lambda _: expect(client.put(enroll, headers=owner), 200), range(2)))
+        assert copies[0]["id"] == copies[1]["id"]
+        assert [i["material"]["id"] for i in copies[0]["items"]] == [i["material"]["id"] for i in items]
+        assert expect(client.get("/trajectories/programs", headers=other), 200) == {}
+        copy_path = f"/trajectories/{copies[0]['id']}"
+        expect(client.put(copy_path, json={"title": "Private copy", "description": "Edited"}, headers=owner), 200)
+        expect(client.put(f"{copy_path}/items/{first}/completion", json={"completed": True}, headers=owner), 200)
+        repeated = expect(client.put(enroll, headers=owner), 200)
+        assert repeated["title"] == "Private copy" and repeated["completed_items"] == 1
+        assert expect(client.get(f"/programs/{program['id']}"), 200)["title"] == program["title"]
+        expect(client.delete(copy_path, headers=other), 404)
+        reduced = expect(client.delete(f"{copy_path}/items/{second}", headers=owner), 200)
+        assert reduced["total_items"] == len(items) - 1 and reduced["completed_items"] == 1
+        expect(client.delete(copy_path, headers=owner), 204)
+        assert expect(client.get("/trajectories/programs", headers=owner), 200) == {}
+        matches = expect(client.get("/materials", params={
+            "q": "USEEFFECT", "format": "article", "direction": "frontend", "level": "advanced",
+        }), 200)
+        assert any("useeffect" in m["tags"] for m in matches["items"])
+        assert expect(client.get("/materials", params={"q": "ДИЗАЙН"}), 200)["total"] >= 1
+
+    print("Smoke test passed (auth, catalog, favorites, collections, progress, activity, program import).")
 
 
 if __name__ == "__main__":

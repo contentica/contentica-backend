@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 
 from .activity import record_activity
@@ -53,6 +54,7 @@ def get_item(trajectory: Trajectory, material_id: int) -> TrajectoryItem:
 def summary(trajectory: Trajectory, total: int, completed: int) -> TrajectoryOut:
     return TrajectoryOut(
         id=trajectory.id,
+        source_program_id=trajectory.source_program_id,
         title=trajectory.title,
         description=trajectory.description,
         created_at=trajectory.created_at,
@@ -131,6 +133,46 @@ def create_trajectory(data: TrajectoryCreate, db: Db, user: CurrentAccount, peer
     db.flush()
     record_activity(db, user.id, ActivityKind.TRAJECTORY_CREATED, trajectory_id=trajectory.id)
     result = detail(trajectory, peers, materials=materials)
+    db.commit()
+    return result
+
+
+@router.get("/programs")
+def imported_programs(db: Db, user: CurrentAccount) -> dict[int, int]:
+    return dict(db.execute(
+        select(Trajectory.source_program_id, Trajectory.id)
+        .where(Trajectory.user_id == user.id, Trajectory.source_program_id.is_not(None))
+    ).all())
+
+
+@router.put("/programs/{program_id}")
+def import_program(program_id: Id, db: Db, user: CurrentAccount, peers: PeerServices) -> TrajectoryDetail:
+    program = peers.program(program_id)
+    if not 0 < len(program.items) <= MAX_ITEMS:
+        raise HTTPException(422, "Недопустимое количество карточек в программе")
+    # A unique key serializes concurrent clicks. Never replace the user's edits or progress.
+    new_id = db.scalar(
+        insert(Trajectory)
+        .values(user_id=user.id, source_program_id=program.id,
+                title=program.title[:120], description=program.description)
+        .on_conflict_do_nothing(constraint="uq_user_program")
+        .returning(Trajectory.id)
+    )
+    if new_id is None:
+        existing = db.scalar(select(Trajectory.id).where(
+            Trajectory.user_id == user.id, Trajectory.source_program_id == program_id,
+        ))
+        if existing is None:
+            raise HTTPException(409, "Траектория удалена. Повторите добавление.")
+        return detail(owned_trajectory(db, user.id, existing), peers)
+    db.add_all([
+        TrajectoryItem(trajectory_id=new_id, material_id=item.material.id, position=item.position)
+        for item in program.items
+    ])
+    record_activity(db, user.id, ActivityKind.TRAJECTORY_CREATED, trajectory_id=new_id)
+    db.flush()
+    result = detail(owned_trajectory(db, user.id, new_id), peers,
+                    materials={item.material.id: item.material for item in program.items})
     db.commit()
     return result
 

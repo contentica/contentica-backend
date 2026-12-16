@@ -71,6 +71,9 @@ class MaterialOut(Output):
 
 
 class ProgramOut(Output):
+    total_items: int
+    level: MaterialLevel
+    tags: list[str]
     id: int
     slug: str
     title: str
@@ -114,6 +117,7 @@ class TrajectoryItemOut(Output):
 
 class TrajectoryOut(Output):
     id: int
+    source_program_id: int | None
     title: str
     description: str
     created_at: datetime

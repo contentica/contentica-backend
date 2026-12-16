@@ -1,0 +1,113 @@
+x-health: &api-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+  interval: 5s
+  timeout: 6s
+  retries: 12
+
+x-app: &app
+  build: .
+  image: contentica-backend:local
+  pull_policy: never
+  restart: unless-stopped
+  healthcheck: *api-health
+  networks: [api, data]
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    restart: unless-stopped
+    networks: [data]
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: contentica_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Set IDENTITY_DB_PASSWORD in .env}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}
+      LEARNING_DB_PASSWORD: ${LEARNING_DB_PASSWORD:?Set LEARNING_DB_PASSWORD in .env}
+    volumes:
+      - services_postgres_data:/var/lib/postgresql/data
+      - ./docker/init-services.sh:/docker-entrypoint-initdb.d/10-services.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U contentica_admin -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  identity:
+    <<: *app
+    environment:
+      DATABASE_HOST: db
+      DATABASE_USER: contentica_identity
+      DATABASE_NAME: contentica_identity
+      DATABASE_PASSWORD: ${IDENTITY_DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      TOKEN_TTL_MINUTES: ${TOKEN_TTL_MINUTES:-1440}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["sh", "-c", "alembic -n identity upgrade head && exec uvicorn app.identity_service:app --host 0.0.0.0 --port 8000"]
+
+  catalog:
+    <<: *app
+    environment:
+      DATABASE_HOST: db
+      DATABASE_USER: contentica_catalog
+      DATABASE_NAME: contentica_catalog
+      DATABASE_PASSWORD: ${CATALOG_DB_PASSWORD}
+      CONTENTICA_DEMO_DATA: ${CONTENTICA_DEMO_DATA:-true}
+    depends_on:
+      db:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        alembic -n catalog upgrade head
+        if [ "$$CONTENTICA_DEMO_DATA" = "true" ]; then
+          python -m app.seed --if-empty
+        fi
+        exec uvicorn app.catalog_service:app --host 0.0.0.0 --port 8000
+
+  learning:
+    <<: *app
+    environment:
+      DATABASE_HOST: db
+      DATABASE_USER: contentica_learning
+      DATABASE_NAME: contentica_learning
+      DATABASE_PASSWORD: ${LEARNING_DB_PASSWORD}
+      IDENTITY_URL: http://identity:8000
+      CATALOG_URL: http://catalog:8000
+    depends_on:
+      db:
+        condition: service_healthy
+      identity:
+        condition: service_healthy
+      catalog:
+        condition: service_healthy
+    command: ["sh", "-c", "alembic -n learning upgrade head && exec uvicorn app.learning_service:app --host 0.0.0.0 --port 8000"]
+
+  gateway:
+    <<: *app
+    networks: [api]
+    environment:
+      IDENTITY_URL: http://identity:8000
+      CATALOG_URL: http://catalog:8000
+      LEARNING_URL: http://learning:8000
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}'
+    depends_on:
+      identity:
+        condition: service_healthy
+      catalog:
+        condition: service_healthy
+      learning:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${CONTENTICA_PORT:-8000}:8000"
+
+volumes:
+  services_postgres_data:
+
+networks:
+  api:
+  data:
+    internal: true

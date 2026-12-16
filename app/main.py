@@ -1,64 +1,103 @@
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr
-from passlib.context import CryptContext
-from jose import jwt, JWTError
-from datetime import datetime, timedelta
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import re
 
-app = FastAPI()
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
 
-SECRET_KEY = "dev-secret"
-ALGORITHM = "HS256"
+from . import activity, auth, catalog, collections, favorites, trajectories
+from .config import GatewaySettings
 
-# временное хранилище
-users_db = {}
+PATH_PATTERN = re.compile(r"/[A-Za-z0-9._/-]+")
+MAX_BODY_BYTES = 65_536
+REQUEST_HEADERS = {"authorization", "accept", "content-type"}
+RESPONSE_HEADERS = {"content-type", "www-authenticate", "allow"}
 
-class RegisterRequest(BaseModel):
-    email: EmailStr
-    username: str
-    password: str
 
-class UserOut(BaseModel):
-    id: int
-    email: str
-    username: str
-
-def create_token(user_id: int) -> str:
-    payload = {"sub": str(user_id), "exp": datetime.utcnow() + timedelta(hours=24)}
-    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
-
-@app.post("/auth/register", response_model=UserOut, status_code=201)
-def register(data: RegisterRequest):
-    if data.email in users_db:
-        raise HTTPException(400, "Email уже занят")
-    if len(data.password) < 6:
-        raise HTTPException(400, "Пароль слишком короткий")
-    user_id = len(users_db) + 1
-    users_db[data.email] = {
-        "id": user_id,
-        "email": data.email,
-        "username": data.username,
-        "password_hash": pwd_context.hash(data.password),
+def create_gateway(settings: GatewaySettings | None = None) -> FastAPI:
+    settings = settings or GatewaySettings()
+    upstreams = {
+        "identity": httpx.URL(str(settings.identity_url)),
+        "catalog": httpx.URL(str(settings.catalog_url)),
+        "learning": httpx.URL(str(settings.learning_url)),
     }
-    return {"id": user_id, "email": data.email, "username": data.username}
+    route_services = {
+        "auth": "identity",
+        "users": "identity",
+        "directions": "catalog",
+        "materials": "catalog",
+        "programs": "catalog",
+        "favorites": "learning",
+        "trajectories": "learning",
+        "collections": "learning",
+        "activity": "learning",
+    }
 
-@app.post("/auth/login")
-def login(form: OAuth2PasswordRequestForm = Depends()):
-    user = users_db.get(form.username)
-    if not user or not pwd_context.verify(form.password, user["password_hash"]):
-        raise HTTPException(401, "Неверный email или пароль")
-    return {"access_token": create_token(user["id"]), "token_type": "bearer"}
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with httpx.AsyncClient(timeout=8, trust_env=False) as http:
+            app.state.http = http
+            yield
 
-@app.get("/users/me", response_model=UserOut)
-def me(token: str = Depends(oauth2_scheme)):
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = int(payload["sub"])
-    except JWTError:
-        raise HTTPException(401, "Неверный токен")
-    for u in users_db.values():
-        if u["id"] == user_id:
-            return {"id": u["id"], "email": u["email"], "username": u["username"]}
-    raise HTTPException(404, "Пользователь не найден")
+    app = FastAPI(title="Контентика API", version="2.0.0", lifespan=lifespan, redirect_slashes=False)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    @app.get("/health", tags=["system"], responses={503: {"description": "One or more services unavailable"}})
+    async def health(request: Request) -> JSONResponse:
+        async def service_ready(url: httpx.URL) -> bool:
+            try:
+                response = await request.app.state.http.get(url.join("/health"), timeout=2)
+                return response.status_code == 200
+            except httpx.RequestError:
+                return False
+
+        ready = await asyncio.gather(*(service_ready(url) for url in upstreams.values()))
+        states = {name: "ok" if status else "unavailable" for name, status in zip(upstreams, ready, strict=True)}
+        status = "ok" if all(ready) else "unavailable"
+        return JSONResponse({"status": status, "services": states}, status_code=200 if all(ready) else 503)
+
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+    async def forward(path: str, request: Request) -> Response:
+        segments = path.split("/")
+        service = route_services.get(segments[0])
+        if service is None or any(part in {"", ".", ".."} for part in segments):
+            raise HTTPException(404, "Маршрут не найден")
+        if PATH_PATTERN.fullmatch(request.url.path) is None:
+            raise HTTPException(404, "Маршрут не найден")
+
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_BODY_BYTES:
+                raise HTTPException(413, "Запрос слишком большой")
+            body.extend(chunk)
+
+        url = upstreams[service].copy_with(path=request.url.path, query=request.scope["query_string"])
+        headers = {key: value for key, value in request.headers.items() if key in REQUEST_HEADERS}
+        try:
+            upstream = await request.app.state.http.request(request.method, url, headers=headers, content=bytes(body))
+        except httpx.RequestError:
+            raise HTTPException(503, "Сервис временно недоступен") from None
+        response_headers = {key: value for key, value in upstream.headers.items() if key in RESPONSE_HEADERS}
+        return Response(upstream.content, status_code=upstream.status_code, headers=response_headers)
+
+    def public_openapi() -> dict:
+        if app.openapi_schema is None:
+            routers = [auth.router, catalog.router, favorites.router, trajectories.router, collections.router, activity.router]
+            routes = [*app.routes, *(route for router in routers for route in router.routes)]
+            app.openapi_schema = get_openapi(title=app.title, version=app.version, routes=routes)
+        return app.openapi_schema
+
+    app.openapi = public_openapi
+    return app
+
+
+app = create_gateway()

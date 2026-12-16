@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -12,8 +13,10 @@ from .peers import CurrentAccount, Peers, PeerServices
 from .schemas import (
     CompletionUpdate,
     Id,
+    MaterialOut,
     Page,
     Pagination,
+    TrajectoryCreate,
     TrajectoryDetail,
     TrajectoryItemOut,
     TrajectoryOrder,
@@ -59,10 +62,17 @@ def summary(trajectory: Trajectory, total: int, completed: int) -> TrajectoryOut
     )
 
 
-def detail(trajectory: Trajectory, peers: Peers, *, new_material_id: int | None = None) -> TrajectoryDetail:
+def detail(
+    trajectory: Trajectory,
+    peers: Peers,
+    *,
+    new_material_ids: Sequence[int] = (),
+    materials: dict[int, MaterialOut] | None = None,
+) -> TrajectoryDetail:
     items = sorted(trajectory.items, key=lambda item: item.position)
-    materials = peers.materials([item.material_id for item in items])
-    if new_material_id is not None and new_material_id not in materials:
+    if materials is None:
+        materials = peers.materials([item.material_id for item in items])
+    if any(material_id not in materials for material_id in new_material_ids):
         raise HTTPException(404, "Материал не найден")
     if any(item.material_id not in materials for item in items):
         raise HTTPException(502, "Каталог не вернул сохранённый материал")
@@ -102,12 +112,25 @@ def list_trajectories(
 
 
 @router.post("", status_code=201)
-def create_trajectory(data: TrajectoryWrite, db: Db, user: CurrentAccount, peers: PeerServices) -> TrajectoryDetail:
-    trajectory = Trajectory(user_id=user.id, title=data.title, description=data.description, items=[])
+def create_trajectory(data: TrajectoryCreate, db: Db, user: CurrentAccount, peers: PeerServices) -> TrajectoryDetail:
+    if len(set(data.material_ids)) != len(data.material_ids):
+        raise HTTPException(422, "Материалы в траектории не должны повторяться")
+    materials = peers.materials(data.material_ids)
+    if any(material_id not in materials for material_id in data.material_ids):
+        raise HTTPException(404, "Материал не найден")
+    trajectory = Trajectory(
+        user_id=user.id,
+        title=data.title,
+        description=data.description,
+        items=[
+            TrajectoryItem(material_id=material_id, position=position)
+            for position, material_id in enumerate(data.material_ids, start=1)
+        ],
+    )
     db.add(trajectory)
     db.flush()
     record_activity(db, user.id, ActivityKind.TRAJECTORY_CREATED, trajectory_id=trajectory.id)
-    result = detail(trajectory, peers)
+    result = detail(trajectory, peers, materials=materials)
     db.commit()
     return result
 
@@ -163,7 +186,7 @@ def add_item(
         if len(trajectory.items) >= MAX_ITEMS:
             raise HTTPException(409, "Достигнут лимит материалов в траектории")
         trajectory.items.append(TrajectoryItem(material_id=material_id, position=len(trajectory.items) + 1))
-    result = detail(trajectory, peers, new_material_id=material_id if new_material else None)
+    result = detail(trajectory, peers, new_material_ids=[material_id] if new_material else [])
     db.commit()
     return result
 

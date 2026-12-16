@@ -92,6 +92,12 @@ class TrajectoryWrite(BaseModel):
     description: Description = ""
 
 
+class TrajectoryCreate(TrajectoryWrite):
+    material_ids: list[Annotated[int, Field(gt=0, le=2_147_483_647)]] = Field(
+        default_factory=list, max_length=500
+    )
+
+
 class TrajectoryOrder(BaseModel):
     material_ids: list[PositiveInt] = Field(max_length=500)
 
